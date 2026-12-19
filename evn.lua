@@ -308,10 +308,10 @@ end
 --==============================================================
 -- 6. EVENT CHRISTMAS (alur slot pet)
 --
---   Slot FILL   (0) : tunggu semua bait aktif penuh ikan
---   Slot MUTATE (1) : tunggu semua ikan jadi Christmas
---   Semua Christmas : collect -> feed -> open gift -> pickup
---   Selesai reward  : kembali ke slot FILL (0)
+--   Thread slot  : slot 0 (isi bait) -> bait penuh -> slot 1 (mutasi)
+--                  -> semua Christmas -> collect -> langsung slot 0
+--   Thread reward: selama ada ikan Christmas di tas / gift ->
+--                  feed -> open gift -> pickup (tidak mengganggu slot)
 --==============================================================
 local XMAS = {
     FillSlot = 0, MutateSlot = 1, SwitchDelay = 1.5,
@@ -527,11 +527,18 @@ local function xmasPickup()
     end
 end
 
+local xmasSlotText, xmasRewardText = "-", "-"
+local function xmasPushStatus()
+    UI.EventStatus("Slot: " .. xmasSlotText .. "\nReward: " .. xmasRewardText)
+end
+
 local function stopXmas()
     S.xmasOn = false
-    if S.xmasThread then
-        pcall(task.cancel, S.xmasThread)
-        S.xmasThread = nil
+    for _, k in ipairs({ "xmasThread", "xmasRewardThread" }) do
+        if S[k] then
+            pcall(task.cancel, S[k])
+            S[k] = nil
+        end
     end
     UI.EventStatus("Status: Berhenti")
 end
@@ -540,26 +547,58 @@ local function startXmas()
     stopXmas()
     S.xmasOn = true
     xmasSlot = nil -- paksa sinkron ulang slot saat mulai
+    xmasSlotText, xmasRewardText = "-", "menunggu ikan Christmas di tas"
+    xmasPushStatus()
 
+    -- THREAD 1: slot + collect (tidak menunggu feed)
     S.xmasThread = task.spawn(function()
-        local lastBag, stall = math.huge, 0
-
         while S.xmasOn do
             local okS, info = pcall(xmasScan)
             info = okS and info or nil
+
+            if info and info.allXmas then
+                -- semua ikan Christmas -> collect, lalu LANGSUNG balik ke slot isi bait
+                xmasSlotText = ("COLLECT %d ikan"):format(info.xmas)
+                xmasPushStatus()
+                pcall(xmasCollect)
+                if not S.xmasOn then break end
+                xmasSetSlot(XMAS.FillSlot)
+                task.wait(XMAS.StepWait)
+
+            elseif info and info.allFull then
+                -- semua bait penuh -> slot mutasi Christmas
+                xmasSetSlot(XMAS.MutateSlot)
+                xmasSlotText = ("MUTASI (slot %d) | Christmas %d/%d"):format(XMAS.MutateSlot, info.xmas, info.fish)
+                xmasPushStatus()
+                task.wait(XMAS.CheckDelay)
+
+            else
+                -- tunggu bait penuh -> slot isi bait
+                xmasSetSlot(XMAS.FillSlot)
+                if info then
+                    xmasSlotText = ("ISI BAIT (slot %d) | Penuh %d/%d"):format(XMAS.FillSlot, info.full, info.baits)
+                else
+                    xmasSlotText = "Pond/bait tidak terbaca"
+                end
+                xmasPushStatus()
+                task.wait(XMAS.CheckDelay)
+            end
+        end
+    end)
+
+    -- THREAD 2: reward (feed -> open gift -> pickup), jalan sendiri selama ada ikan di tas
+    S.xmasRewardThread = task.spawn(function()
+        local lastBag, stall = math.huge, 0
+
+        while S.xmasOn do
             local okB, bag = pcall(xmasBagCount)
             bag = okB and bag or 0
             local gifts = xmasGiftCount()
 
-            if info and info.allXmas then
-                -- 3. semua ikan Christmas -> collect
-                UI.EventStatus(("Status: COLLECT (%d ikan Christmas)"):format(info.xmas))
-                pcall(xmasCollect)
-                task.wait(XMAS.StepWait)
+            if bag > 0 or gifts > 0 then
+                xmasRewardText = ("FEED | Tas: %d | Gift: %d"):format(bag, gifts)
+                xmasPushStatus()
 
-            elseif bag > 0 or gifts > 0 then
-                -- 4. reward: feed -> open gift -> pickup
-                UI.EventStatus(("Status: REWARD | Tas: %d | Gift: %d"):format(bag, gifts))
                 pcall(xmasFeed)
                 if not S.xmasOn then break end
                 pcall(xmasOpenGift)
@@ -574,29 +613,18 @@ local function startXmas()
                     stall += 1
                     if stall >= XMAS.BagStall then
                         stall = 0
-                        UI.EventStatus("Status: Macet, jeda sebentar...")
+                        xmasRewardText = "Macet, jeda sebentar..."
+                        xmasPushStatus()
                         task.wait(XMAS.StallWait)
                     end
                 else
                     stall = 0
                 end
                 lastBag = bag2
-
             else
                 lastBag, stall = math.huge, 0
-                if info and info.allFull then
-                    -- 2. semua bait penuh -> slot 1 untuk mutasi Christmas
-                    xmasSetSlot(XMAS.MutateSlot)
-                    UI.EventStatus(("Status: MUTASI (slot %d) | Christmas %d/%d"):format(XMAS.MutateSlot, info.xmas, info.fish))
-                else
-                    -- 1. tunggu bait penuh -> slot 0
-                    xmasSetSlot(XMAS.FillSlot)
-                    if info then
-                        UI.EventStatus(("Status: ISI BAIT (slot %d) | Bait penuh %d/%d"):format(XMAS.FillSlot, info.full, info.baits))
-                    else
-                        UI.EventStatus("Status: Pond/bait tidak terbaca")
-                    end
-                end
+                xmasRewardText = "menunggu ikan Christmas di tas"
+                xmasPushStatus()
                 task.wait(XMAS.CheckDelay)
             end
         end
