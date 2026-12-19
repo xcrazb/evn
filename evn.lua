@@ -89,7 +89,7 @@ local R = {
     placeBuilding = Container:WaitForChild("ponds.placeBuilding"),
     goldenBuy     = Container:WaitForChild("merchant.purchaseItem"),
     -- event
-    xmCollectFish = Container:FindFirstChild("bait.collectFish"),
+    xmCollectFish = Container:FindFirstChild("bait.collectAllFish"),
     xmFeedSanta   = Container:FindFirstChild("christmas.feedSantaAll"),
     xmDialogue    = Container:FindFirstChild("npc.dialogueCompleted"),
     xmOpenGift    = Container:FindFirstChild("christmas.openGift"),
@@ -438,15 +438,12 @@ local function xmasCollect()
     if not R.xmCollectFish then return end
     local pond = xmasGetPond()
     if not pond then return end
+    -- collectAllFish: 1 panggilan per bait (argumen = id bait)
     for baitId, bait in pairs(pond.baits) do
-        if type(bait) == "table" then
-            for fishId, fish in pairs(xmasFishes(bait)) do
-                if not S.xmasOn then return end
-                if type(fish) == "table" and isChristmas(fish.mutations) then
-                    pcall(function() R.xmCollectFish:FireServer(baitId, fishId) end)
-                    task.wait(XMAS.CollectDelay)
-                end
-            end
+        if not S.xmasOn then return end
+        if type(bait) == "table" and next(xmasFishes(bait)) ~= nil then
+            pcall(function() R.xmCollectFish:FireServer(baitId) end)
+            task.wait(XMAS.CollectDelay)
         end
     end
 end
