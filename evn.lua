@@ -326,7 +326,8 @@ local XMAS_NET_BASE = {
     ["10x10"] = 5, ["15x15"] = 6, ["20x20"] = 7, ["25x25"] = 8,
     ["30x30"] = 9, ["35x35"] = 10, ["40x40"] = 10, ["45x45"] = 11,
 }
-local xmasLearnedBonus = 0
+local xmasLearnedBonus = nil   -- nil = belum diketahui, dipelajari otomatis
+local xmasBaitState, xmasGapMax = {}, 0
 local lastDialogue = 0
 local xmasSlot, xmasLastSwitch = nil, 0
 
@@ -418,7 +419,13 @@ end
 
 local xmasSeenMax = {}
 
--- scan hanya bait AKTIF di pond saat ini
+-- jendela "ikan tidak bertambah lagi" = dianggap penuh (menyesuaikan kecepatan tangkap)
+local function xmasStableWindow()
+    if xmasGapMax <= 0 then return 30 end
+    return math.clamp(xmasGapMax * 2.5, 15, 120)
+end
+
+-- scan hanya bait AKTIF; kapasitas bonus dipelajari otomatis per akun
 local function xmasScan()
     local pond = xmasGetPond()
     if not pond then return nil end
@@ -426,33 +433,56 @@ local function xmasScan()
     local active = xmasActiveBaits(pond)
     if next(active) == nil then return nil end
 
-    local d = getData()
-    local lvl = d and d.rebirthShopPurchases and d.rebirthShopPurchases.rebirth_baitupgrade
-    local bonus = math.max(xmasLearnedBonus, type(lvl) == "number" and lvl or 0, xmasSkillBonus(d))
+    local now = os.clock()
+    local window = xmasStableWindow()
 
-    for _, b in pairs(active) do
+    -- PASS 1: update riwayat jumlah ikan + belajar bonus
+    for id, b in pairs(active) do
+        local cnt = countKeys(xmasFishes(b))
+        local st = xmasBaitState[id]
+        if not st then
+            st = { cnt = cnt, t = now }
+            xmasBaitState[id] = st
+        elseif cnt ~= st.cnt then
+            if cnt > st.cnt and st.cnt > 0 then
+                xmasGapMax = math.max(xmasGapMax, math.min(now - st.t, 300))
+            end
+            st.cnt, st.t = cnt, now
+        end
+
         local bt = type(b.bait) == "table" and b.bait.baitType or nil
         if bt and BAITS_CONFIG and BAITS_CONFIG[bt] then
-            bonus = math.max(bonus, countKeys(xmasFishes(b)) - xmasBaseCapacity(b))
+            local base = xmasBaseCapacity(b)
+            local stable = cnt >= base and (now - st.t) >= window
+            if xmasLearnedBonus == nil then
+                if stable then xmasLearnedBonus = cnt - base end
+            elseif cnt - base > xmasLearnedBonus then
+                xmasLearnedBonus = cnt - base -- koreksi naik
+            end
         end
     end
-    xmasLearnedBonus = bonus
 
-    local info = { baits = 0, full = 0, fish = 0, xmas = 0 }
+    -- PASS 2: hitung status
+    local info = { baits = 0, full = 0, fish = 0, xmas = 0, bonus = xmasLearnedBonus }
     for id, b in pairs(active) do
         local fishes = xmasFishes(b)
         local cnt = countKeys(fishes)
+        local st = xmasBaitState[id]
+        local stable = st and (now - st.t) >= window
         local bt = type(b.bait) == "table" and b.bait.baitType or nil
-        local cap
-        if bt and BAITS_CONFIG and BAITS_CONFIG[bt] then
-            cap = xmasBaseCapacity(b) + bonus
-        else
-            xmasSeenMax[id] = math.max(xmasSeenMax[id] or 0, cnt)
-            cap = xmasSeenMax[id]
+
+        local isFull = false
+        if cnt > 0 then
+            if bt and BAITS_CONFIG and BAITS_CONFIG[bt] and xmasLearnedBonus ~= nil then
+                isFull = cnt >= xmasBaseCapacity(b) + xmasLearnedBonus
+            else
+                isFull = stable and true or false
+            end
         end
+
         info.baits += 1
         info.fish += cnt
-        if cnt > 0 and cnt >= cap then info.full += 1 end
+        if isFull then info.full += 1 end
         for _, f in pairs(fishes) do
             if type(f) == "table" and isChristmas(f.mutations) then info.xmas += 1 end
         end
@@ -586,6 +616,7 @@ local function startXmas()
     stopXmas()
     S.xmasOn = true
     xmasSlot = nil -- paksa sinkron ulang slot saat mulai
+    xmasBaitState = {}
     xmasSlotText, xmasRewardText = "-", "menunggu ikan Christmas di tas"
     xmasPushStatus()
 
@@ -615,7 +646,8 @@ local function startXmas()
                 -- tunggu bait penuh -> slot isi bait
                 xmasSetSlot(XMAS.FillSlot)
                 if info then
-                    xmasSlotText = ("ISI BAIT (slot %d) | Penuh %d/%d bait aktif"):format(XMAS.FillSlot, info.full, info.baits)
+                    xmasSlotText = ("ISI BAIT (slot %d) | Penuh %d/%d | Bonus: %s"):format(
+                        XMAS.FillSlot, info.full, info.baits, info.bonus and ("+" .. info.bonus) or "mendeteksi...")
                 else
                     xmasSlotText = "Tidak ada bait aktif di pond"
                 end
