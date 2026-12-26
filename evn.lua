@@ -124,7 +124,7 @@ local S = {
 }
 
 -- live log Auto Atlantean (diisi saat GUI dibuat)
-local UI = { EventStatus = function() end, SellStatus = function() end }
+local UI = { EventStatus = function() end }
 
 --==============================================================
 -- 3b. ANTI-AFK
@@ -517,16 +517,12 @@ end
 
 local function sellAll()
     task.wait(1)
-    local before = bagAtlantean()
-    local left = before
     for _ = 1, 3 do
         if not S.eventOn then return end
         pcall(function() remotes.sellFish.sellAllEventFish:fire() end)
         task.wait(1)
-        left = bagAtlantean()
-        if left == 0 then break end
+        if bagAtlantean() == 0 then break end
     end
-    UI.SellStatus(("Last sell: Atlantean in bag %d -> %d"):format(before, left))
 end
 
 local function stopEvent()
@@ -713,7 +709,7 @@ local function BuildGUI()
     end
 
     label(Header, "Farm A Fish", 21, C.Foam, TITLE, 18, 11, -98, 24)
-    label(Header, "Atlantis edition by SUKI", 10, C.Mist, BODY, 18, 37, -98, 14)
+    label(Header, "Atlantis edition by IQI", 10, C.Mist, BODY, 18, 37, -98, 14)
 
     local function makeCtrl(icon, posX, color)
         local b = button(Header, icon, {
@@ -782,7 +778,7 @@ local function BuildGUI()
     -- ===== LIVE LOG AUTO ATLANTEAN =====
     local function CreateTracker()
         local card = New("Frame", {
-            Size = UDim2.new(1, 0, 0, 134), BackgroundColor3 = C.Card, BorderSizePixel = 0, LayoutOrder = nextOrder(),
+            Size = UDim2.new(1, 0, 0, 116), BackgroundColor3 = C.Card, BorderSizePixel = 0, LayoutOrder = nextOrder(),
         }, Content)
         corner(card, 14)
         stroke(card, C.Line, 1, 0.3)
@@ -814,9 +810,6 @@ local function BuildGUI()
 
         local info = label(card, "Status: Stopped", 10, C.Foam, BODY, 10, 78, -20, 32)
         info.TextXAlignment, info.TextWrapped = CENTER, true
-        local sell = label(card, "Last sell: -", 10, C.Mist, BODY, 10, 112, -20, 14)
-        sell.TextXAlignment = CENTER
-        UI.SellStatus = function(t) sell.Text = t end
 
         UI.EventStatus = function(text)
             info.Text = text
