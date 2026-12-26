@@ -1,12 +1,9 @@
 --==============================================================
--- FARM A FISH - EVENT + SHOP + FOODTRAY (1 TAB)
+-- FARM A FISH - ATLANTIS + SHOP + FOODTRAY (1 HALAMAN)
 --==============================================================
 do
     local env = (getgenv and getgenv()) or _G
-    if env.FarmAFishLiteLoaded then
-        warn("[FarmAFishLite] sudah jalan")
-        return
-    end
+    if env.FarmAFishLiteLoaded then return end
     env.FarmAFishLiteLoaded = true
 end
 
@@ -21,13 +18,12 @@ local VIM              = game:GetService("VirtualInputManager")
 local VirtualUser      = game:GetService("VirtualUser")
 local player           = Players.LocalPlayer
 
-local function requireWithRetry(pathFn, name, maxRetry)
+local function requireWithRetry(pathFn, maxRetry)
     for _ = 1, maxRetry or 30 do
         local ok, result = pcall(pathFn)
         if ok and result then return result end
         task.wait(1)
     end
-    warn("[requireWithRetry] GAGAL load: " .. name)
     return nil
 end
 
@@ -50,7 +46,7 @@ if not TS then return end
 
 local playerDataMod = requireWithRetry(function()
     return require(TS:WaitForChild("state", 10):WaitForChild("player-data", 10))
-end, "player-data")
+end)
 if not playerDataMod then return end
 
 local getPlayerData = playerDataMod.getPlayerData
@@ -66,14 +62,13 @@ local shopRestock, ShopType, personalRestockItems =
     shopMod.shopRestock, shopMod.ShopType, shopMod.personalRestockItems
 local travellingMerchants = require(TS.state:WaitForChild("travelling-merchant")).travellingMerchants
 
--- modul opsional
 local BAITS_CONFIG = tryRequire(function() return require(TS.lists.game.bait).Baits end)
 local BAIT_MOD     = tryRequire(function() return require(TS.lists.game.bait) end)
 
-local CHRISTMAS_BITMASK = 8388608
+local TARGET_BITMASK = 2097152 -- Atlantean (bit 21)
 pcall(function()
     local bits = require(TS.lists.game["mutation-bits"]).MUTATION_BITS
-    if bits and bits.Christmas then CHRISTMAS_BITMASK = 2 ^ bits.Christmas end
+    if bits and bits.Atlantean then TARGET_BITMASK = 2 ^ bits.Atlantean end
 end)
 
 local Container = RS:WaitForChild("rbxts_include"):WaitForChild("node_modules")
@@ -85,21 +80,14 @@ local function getRemote(name)
 end
 
 local R = {
-    -- wajib
     placeBuilding = Container:WaitForChild("ponds.placeBuilding"),
     goldenBuy     = Container:WaitForChild("merchant.purchaseItem"),
-    -- event
-    xmCollectFish = Container:FindFirstChild("bait.collectAllFish"),
-    xmFeedSanta   = Container:FindFirstChild("christmas.feedSantaAll"),
-    xmDialogue    = Container:FindFirstChild("npc.dialogueCompleted"),
-    xmOpenGift    = Container:FindFirstChild("christmas.openGift"),
-    xmClaimPickup = Container:FindFirstChild("pickup.claimPickup"),
-    -- loadout slot pet
+    collectFish   = Container:FindFirstChild("bait.collectAllFish"),
     switchLoadout = getRemote("pets.switchPetLoadout"),
-    -- shop (remo functions)
     buyGear = remotes.shop.purchaseGear,
     buyBait = remotes.shop.purchaseBait,
     buyEgg  = remotes.shop.purchaseEgg,
+    buyEvent = remotes.shop.purchaseEventItem,
 }
 
 local function getGearAmount(name)
@@ -112,10 +100,8 @@ end
 -- 3. CONFIG & STATE
 --==============================================================
 local CFG = {
-    -- shop
     Interval = 5, BuyAll = true, BaitWL = {}, BaitBL = {}, BuyDelay = 0.25, StockTTL = 1.5,
     GoldenInterval = 3, GoldenIdleInterval = 10, GoldenBuyDelay = 0.25, GoldenBulkLoopDelay = 0.4, GoldenMaxPass = 8,
-    -- food tray
     FoodOn = false, FoodInt = 30, FoodCat = "booster",
     FoodList = { "SupremeFoodTray", "AdvancedFoodTray", "BasicFoodTray" },
     FoodPos = Vector3.new(10.86, 0.5, -11),
@@ -133,44 +119,40 @@ local S = {
     gOn = false, bOn = false, eOn = false, gdOn = false, gdActive = false,
     nextGear = 0, nextBait = 0, nextEgg = 0, nextGolden = 0, nextFood = 0,
     stockCache = {},
-    xmasOn = false, xmasThread = nil,
+    eventOn = false, eventThread = nil,
+    mOn = false, mBusy = false, nextMerchant = 0, picked = {},
 }
 
--- hook UI (diisi saat GUI dibuat)
-local UI = { Notify = function() end, EventStatus = function() end }
+-- live log Auto Atlantean (diisi saat GUI dibuat)
+local UI = { EventStatus = function() end, SellStatus = function() end }
 
 --==============================================================
 -- 3b. ANTI-AFK
 --==============================================================
 local AntiAfk = { running = false, interval = 60 }
 
-local function fireAntiAfk()
-    pcall(function() VIM:SendKeyEvent(true, Enum.KeyCode.Z, false, game) end)
-    task.wait(0.05)
-    pcall(function() VIM:SendKeyEvent(false, Enum.KeyCode.Z, false, game) end)
+local function clickIdle()
     pcall(function()
         VirtualUser:CaptureController()
         VirtualUser:ClickButton2(Vector2.new(0, 0))
     end)
 end
 
+local function fireAntiAfk()
+    pcall(function() VIM:SendKeyEvent(true, Enum.KeyCode.Z, false, game) end)
+    task.wait(0.05)
+    pcall(function() VIM:SendKeyEvent(false, Enum.KeyCode.Z, false, game) end)
+    clickIdle()
+end
+
 local function startAntiAfk()
     if AntiAfk.running then return end
     AntiAfk.running = true
-    if not AntiAfk.idleConn then
-        -- Roblox idle kick: reset otomatis saat pemain dianggap idle
-        AntiAfk.idleConn = player.Idled:Connect(function()
-            pcall(function()
-                VirtualUser:CaptureController()
-                VirtualUser:ClickButton2(Vector2.new(0, 0))
-            end)
-        end)
-    end
+    AntiAfk.idleConn = AntiAfk.idleConn or player.Idled:Connect(clickIdle)
     task.spawn(function()
         task.wait(1)
         fireAntiAfk()
         while AntiAfk.running do
-            -- tunggu per detik supaya cepat berhenti saat dimatikan
             for _ = 1, AntiAfk.interval do
                 if not AntiAfk.running then return end
                 task.wait(1)
@@ -243,7 +225,6 @@ local function getAvailableNames(shopType, wl, bl)
     return names
 end
 
--- flag = nama key di S (gOn / bOn / eOn) supaya berhenti saat toggle off
 local function bulkBuy(shopType, items, buyFn, flag)
     for _, itemType in ipairs(items) do
         if not S[flag] then return end
@@ -294,6 +275,70 @@ local function goldenBulkBuy()
 end
 
 --==============================================================
+-- 4b. MERCHANT ATLANTIS, key item = "jenis:nama"
+--==============================================================
+local function getMerchantCatalog()
+    local list, seen = {}, {}
+    local function add(key, price)
+        if seen[key] then return end
+        seen[key] = true
+        list[#list + 1] = { key = key, price = price }
+    end
+
+    local cfg = tryRequire(function() return require(TS.lists["event-configs"]) end)
+    local event = cfg and cfg.EVENT_SHOP_EVENT
+    local function scan(kind, getList)
+        if not event then return end
+        pcall(function()
+            for name, item in pairs(getList()) do
+                if type(item) == "table" and item.event == event and not (kind == "egg" and item.hidden) then
+                    add(kind .. ":" .. tostring(name), item.price)
+                end
+            end
+        end)
+    end
+    scan("egg", function() return require(TS.lists.eggs).Eggs end)
+    scan("baitpack", function() return require(TS.lists["bait-packs.list"]).BaitPacks end)
+    scan("gear", function() return require(TS.lists.game.gears.gears).Gears end)
+    scan("cosmetic", function() return require(TS.lists.game.cosmetics).Cosmetics end)
+    scan("cosmeticExtra", function() return require(TS.lists.game.cosmetics).CosmeticsExtra end)
+
+    pcall(function()
+        for key in pairs(shopRestock().availableItems[ShopType.Event]) do add(key) end
+    end)
+
+    table.sort(list, function(a, b) return a.key < b.key end)
+    return list
+end
+
+local merchantWait = {}
+
+local function buyMerchant()
+    local keys = {}
+    for key in pairs(S.picked) do keys[#keys + 1] = key end
+
+    for _, key in ipairs(keys) do
+        if not S.mOn then return end
+        if os.clock() >= (merchantWait[key] or 0) then
+            S.stockCache[stockKey(ShopType.Event, key)] = nil
+            local before = getStock(ShopType.Event, key)
+            if before > 0 then
+                for _ = 1, before do
+                    if not S.mOn then return end
+                    if not pcall(R.buyEvent, key) then break end
+                    task.wait(CFG.BuyDelay)
+                end
+                task.wait(1)
+                S.stockCache[stockKey(ShopType.Event, key)] = nil
+                if getStock(ShopType.Event, key) >= before then
+                    merchantWait[key] = os.clock() + 30
+                end
+            end
+        end
+    end
+end
+
+--==============================================================
 -- 5. AUTO PLACE FOODTRAY
 --==============================================================
 local function doFood()
@@ -306,175 +351,115 @@ local function doFood()
 end
 
 --==============================================================
--- 6. EVENT CHRISTMAS (alur slot pet)
---
---   Thread slot  : slot 0 (isi bait) -> bait penuh -> slot 1 (mutasi)
---                  -> semua Christmas -> collect -> langsung slot 0
---   Thread reward: selama ada ikan Christmas di tas / gift ->
---                  feed -> open gift -> pickup (tidak mengganggu slot)
+-- 6. EVENT ATLANTIS
+--    slot 0 (isi bait) -> penuh -> slot 1 (mutasi)
+--    -> semua Atlantean -> collect -> sell all -> slot 0
 --==============================================================
-local XMAS = {
-    FillSlot = 0, MutateSlot = 1, SwitchDelay = 1.5,
-    CollectDelay = 0.01, OpenGiftDelay = 0.01, PickupDelay = 0.03,
-    DialogueRefresh = 10, CheckDelay = 1, StepWait = 0.5,
-    FeedWait = 0.4, FeedMax = 40, FeedNoChange = 2,
-    PickupTries = 3, PickupIdle = 2, PickupMaxTime = 10,
-    BagStall = 3, StallWait = 5,
-}
+local EV = { FillSlot = 0, MutateSlot = 1, SwitchDelay = 0.8, CollectDelay = 0.01, CheckDelay = 0.3, StepWait = 0.2 }
 
-local XMAS_NET_BASE = {
+local NET_BASE = {
     ["10x10"] = 5, ["15x15"] = 6, ["20x20"] = 7, ["25x25"] = 8,
     ["30x30"] = 9, ["35x35"] = 10, ["40x40"] = 10, ["45x45"] = 11,
 }
-local xmasLearnedBonus = nil   -- nil = belum diketahui, dipelajari otomatis
-local xmasBaitState, xmasGapMax = {}, 0
-local lastDialogue = 0
-local xmasSlot, xmasLastSwitch = nil, 0
+local learnedBonus = nil
+local baitState, gapMax = {}, 0
+local currentSlot, lastSwitch = nil, 0
 
-local function isChristmas(mut)
-    if not mut then return false end
-    if typeof(mut) == "number" then return math.floor(mut / CHRISTMAS_BITMASK) % 2 == 1 end
-    if type(mut) == "table" then
-        for _, v in pairs(mut) do
-            if typeof(v) == "string" and v:lower() == "christmas" then return true end
-        end
-    end
-    return false
+local function isAtlantean(mut)
+    return type(mut) == "number" and math.floor(mut / TARGET_BITMASK) % 2 == 1
 end
 
-local function xmasBaseCapacity(b)
-    local bt = type(b.bait) == "table" and b.bait.baitType or nil
+local function baitType(b)
+    return type(b.bait) == "table" and b.bait.baitType or nil
+end
+
+local function baseCapacity(b)
+    local bt = baitType(b)
     local cfg = bt and BAITS_CONFIG and BAITS_CONFIG[bt]
     if not (cfg and cfg.netSize) then return 10 end
     if BAIT_MOD and BAIT_MOD.getNetCapacity then
         local ok, cap = pcall(BAIT_MOD.getNetCapacity, cfg.netSize)
         if ok and type(cap) == "number" and cap > 0 then return cap end
     end
-    return XMAS_NET_BASE[cfg.netSize] or 10
+    return NET_BASE[cfg.netSize] or 10
 end
 
-local function xmasGetPond()
+local function getPond()
     local pd = getPlayerData(player)
     local pond = pd and pd.ponds and pd.currentPond and pd.ponds[pd.currentPond]
     if type(pond) == "table" and type(pond.baits) == "table" then return pond end
 end
 
-local function xmasFishes(bait)
+local function baitFishes(bait)
     return type(bait.fishes) == "table" and bait.fishes or {}
 end
 
-local function xmasEvent()
-    local pd = getPlayerData(player)
-    return pd and pd.events and pd.events.Christmas
-end
-
--- jumlah ikan Christmas di tas
-local function xmasBagCount()
-    local d = getData()
-    local fishes = d and d.inventory and d.inventory.fishes
-    if type(fishes) ~= "table" then return 0 end
-    local n = 0
-    for _, fish in pairs(fishes) do
-        if type(fish) == "table" and isChristmas(fish.mutations) then n += 1 end
-    end
-    return n
-end
-
-local function xmasGiftCount()
-    local ch = xmasEvent()
-    return ch and type(ch.gifts) == "table" and #ch.gifts or 0
-end
-
--- scan semua bait aktif di pond saat ini
--- return { baits, full, fish, xmas, allFull, allXmas } atau nil
--- bait dianggap AKTIF jika: punya baitType valid, ATAU sedang berisi ikan
-local function xmasIsActiveBait(b)
+local function isActiveBait(b)
     if type(b) ~= "table" then return false end
-    local bt = type(b.bait) == "table" and b.bait.baitType or nil
+    local bt = baitType(b)
     if bt and (not BAITS_CONFIG or BAITS_CONFIG[bt]) then return true end
-    return next(xmasFishes(b)) ~= nil
+    return next(baitFishes(b)) ~= nil
 end
 
-local function xmasActiveBaits(pond)
+local function activeBaits(pond)
     local list = {}
     for id, b in pairs(pond.baits) do
-        if xmasIsActiveBait(b) then list[id] = b end
+        if isActiveBait(b) then list[id] = b end
     end
     return list
 end
 
-local SKILLS = tryRequire(function() return require(TS.lists["skills.list"]) end)
-
--- bonus kapasitas dari milestone Catching "Bigger nets" (lv 97)
-local function xmasSkillBonus(d)
-    local ok, bonus = pcall(function()
-        if not d then return 0 end
-        local add = (SKILLS and SKILLS.BIGGER_NETS_CAPACITY_BONUS) or 1
-        local cm = d.claimedSkillMilestones
-        local claimed = type(cm) == "table" and type(cm.catching) == "table" and cm.catching.biggerNets
-        return claimed and add or 0
-    end)
-    return ok and bonus or 0
+local function stableWindow()
+    if gapMax <= 0 then return 4 end
+    return math.clamp(gapMax * 1.2, 3, 20)
 end
 
-local xmasSeenMax = {}
-
--- jendela "ikan tidak bertambah lagi" = dianggap penuh (menyesuaikan kecepatan tangkap)
-local function xmasStableWindow()
-    if xmasGapMax <= 0 then return 30 end
-    return math.clamp(xmasGapMax * 2.5, 15, 120)
-end
-
--- scan hanya bait AKTIF; kapasitas bonus dipelajari otomatis per akun
-local function xmasScan()
-    local pond = xmasGetPond()
+local function scanPond()
+    local pond = getPond()
     if not pond then return nil end
-
-    local active = xmasActiveBaits(pond)
+    local active = activeBaits(pond)
     if next(active) == nil then return nil end
 
     local now = os.clock()
-    local window = xmasStableWindow()
+    local window = stableWindow()
 
-    -- PASS 1: update riwayat jumlah ikan + belajar bonus
     for id, b in pairs(active) do
-        local cnt = countKeys(xmasFishes(b))
-        local st = xmasBaitState[id]
+        local cnt = countKeys(baitFishes(b))
+        local st = baitState[id]
         if not st then
             st = { cnt = cnt, t = now }
-            xmasBaitState[id] = st
+            baitState[id] = st
         elseif cnt ~= st.cnt then
             if cnt > st.cnt and st.cnt > 0 then
-                xmasGapMax = math.max(xmasGapMax, math.min(now - st.t, 300))
+                gapMax = math.max(gapMax, math.min(now - st.t, 300))
             end
             st.cnt, st.t = cnt, now
         end
 
-        local bt = type(b.bait) == "table" and b.bait.baitType or nil
+        local bt = baitType(b)
         if bt and BAITS_CONFIG and BAITS_CONFIG[bt] then
-            local base = xmasBaseCapacity(b)
+            local base = baseCapacity(b)
             local stable = cnt >= base and (now - st.t) >= window
-            if xmasLearnedBonus == nil then
-                if stable then xmasLearnedBonus = cnt - base end
-            elseif cnt - base > xmasLearnedBonus then
-                xmasLearnedBonus = cnt - base -- koreksi naik
+            if learnedBonus == nil then
+                if stable then learnedBonus = cnt - base end
+            elseif cnt - base > learnedBonus then
+                learnedBonus = cnt - base
             end
         end
     end
 
-    -- PASS 2: hitung status
-    local info = { baits = 0, full = 0, fish = 0, xmas = 0, bonus = xmasLearnedBonus }
+    local info = { baits = 0, full = 0, fish = 0, atl = 0, bonus = learnedBonus }
     for id, b in pairs(active) do
-        local fishes = xmasFishes(b)
+        local fishes = baitFishes(b)
         local cnt = countKeys(fishes)
-        local st = xmasBaitState[id]
+        local st = baitState[id]
         local stable = st and (now - st.t) >= window
-        local bt = type(b.bait) == "table" and b.bait.baitType or nil
+        local bt = baitType(b)
 
         local isFull = false
         if cnt > 0 then
-            if bt and BAITS_CONFIG and BAITS_CONFIG[bt] and xmasLearnedBonus ~= nil then
-                isFull = cnt >= xmasBaseCapacity(b) + xmasLearnedBonus
+            if bt and BAITS_CONFIG and BAITS_CONFIG[bt] and learnedBonus ~= nil then
+                isFull = cnt >= baseCapacity(b) + learnedBonus
             else
                 isFull = stable and true or false
             end
@@ -484,226 +469,115 @@ local function xmasScan()
         info.fish += cnt
         if isFull then info.full += 1 end
         for _, f in pairs(fishes) do
-            if type(f) == "table" and isChristmas(f.mutations) then info.xmas += 1 end
+            if type(f) == "table" and isAtlantean(f.mutations) then info.atl += 1 end
         end
     end
     info.allFull = info.baits > 0 and info.full == info.baits
-    info.allXmas = info.allFull and info.fish > 0 and info.xmas == info.fish
+    info.allAtl = info.allFull and info.fish > 0 and info.atl == info.fish
     return info
 end
 
--- ganti slot loadout pet (dengan jeda anti-spam)
-local function xmasSetSlot(idx)
-    if xmasSlot == idx then return true end
+local function setSlot(idx)
+    if currentSlot == idx then return true end
     if not R.switchLoadout then return false end
-    local elapsed = os.clock() - xmasLastSwitch
-    if elapsed < XMAS.SwitchDelay then task.wait(XMAS.SwitchDelay - elapsed) end
+    local elapsed = os.clock() - lastSwitch
+    if elapsed < EV.SwitchDelay then task.wait(EV.SwitchDelay - elapsed) end
     local ok = pcall(function() R.switchLoadout:InvokeServer(idx) end)
     if ok then
-        xmasSlot = idx
-        xmasLastSwitch = os.clock()
-        task.wait(XMAS.SwitchDelay)
+        currentSlot = idx
+        lastSwitch = os.clock()
+        task.wait(EV.SwitchDelay)
     end
     return ok
 end
 
-local function xmasCollect()
-    if not R.xmCollectFish then return end
-    local pond = xmasGetPond()
+local function collectAll()
+    if not R.collectFish then return end
+    local pond = getPond()
     if not pond then return end
-    for baitId, bait in pairs(xmasActiveBaits(pond)) do
-        if not S.xmasOn then return end
-        if next(xmasFishes(bait)) ~= nil then
-            pcall(function() R.xmCollectFish:FireServer(baitId) end)
-            task.wait(XMAS.CollectDelay)
+    for baitId, bait in pairs(activeBaits(pond)) do
+        if not S.eventOn then return end
+        if next(baitFishes(bait)) ~= nil then
+            pcall(function() R.collectFish:FireServer(baitId) end)
+            task.wait(EV.CollectDelay)
         end
     end
 end
 
--- feed berulang sampai gift penuh / progress 100 / tidak ada perubahan
-local function xmasFeed()
-    if not R.xmFeedSanta then return end
-    local noChange, lastSig = 0, nil
-
-    for _ = 1, XMAS.FeedMax do
-        if not S.xmasOn then return end
-        local ch = xmasEvent()
-        if not ch then return end
-        if #(ch.gifts or {}) >= 10 or (ch.feedingProgress or 0) >= 100 then return end
-
-        if R.xmDialogue and (os.time() - lastDialogue) > XMAS.DialogueRefresh then
-            pcall(function() R.xmDialogue:FireServer("Santa") end)
-            lastDialogue = os.time()
-            task.wait(0.3)
-        end
-
-        pcall(function() R.xmFeedSanta:FireServer() end)
-        task.wait(XMAS.FeedWait)
-
-        local ch2 = xmasEvent()
-        local sig = ch2 and (#(ch2.gifts or {}) .. "|" .. tostring(ch2.feedingProgress or 0)) or "nil"
-        if sig == lastSig then
-            noChange += 1
-            if noChange >= XMAS.FeedNoChange then return end
-        else
-            noChange = 0
-        end
-        lastSig = sig
+local function bagAtlantean()
+    local d = getData()
+    local fishes = d and d.inventory and d.inventory.fishes
+    if type(fishes) ~= "table" then return 0 end
+    local n = 0
+    for _, fish in pairs(fishes) do
+        if type(fish) == "table" and isAtlantean(fish.mutations) then n += 1 end
     end
+    return n
 end
 
-local function xmasOpenGift()
-    if not R.xmOpenGift then return end
-    local ch = xmasEvent()
-    local gifts = ch and ch.gifts
-    if type(gifts) ~= "table" or #gifts == 0 then return end
-    local snapshot = table.clone(gifts)
-    for _, giftId in ipairs(snapshot) do
-        if not S.xmasOn then return end
-        pcall(function() R.xmOpenGift:FireServer(tonumber(giftId) or giftId) end)
-        task.wait(XMAS.OpenGiftDelay)
+local function sellAll()
+    task.wait(1)
+    local before = bagAtlantean()
+    local left = before
+    for _ = 1, 3 do
+        if not S.eventOn then return end
+        pcall(function() remotes.sellFish.sellAllEventFish:fire() end)
+        task.wait(1)
+        left = bagAtlantean()
+        if left == 0 then break end
     end
+    UI.SellStatus(("Last sell: Atlantean in bag %d -> %d"):format(before, left))
 end
 
-local function xmasPickup()
-    if not R.xmClaimPickup then return end
-    local attempts = {}
-    local startT = os.clock()
-    local lastSeen = startT
-
-    while S.xmasOn and (os.clock() - startT) < XMAS.PickupMaxTime do
-        local pending = 0
-        for _, obj in ipairs(workspace:GetDescendants()) do
-            if not S.xmasOn then return end
-            if obj.Parent and obj.Name:sub(1, 7) == "Pickup_" and (obj:IsA("BasePart") or obj:IsA("Model")) then
-                local uuid = obj.Name:sub(8)
-                local n = attempts[uuid] or 0
-                if #uuid > 0 and n < XMAS.PickupTries then
-                    pending += 1
-                    attempts[uuid] = n + 1
-                    pcall(function() R.xmClaimPickup:FireServer(uuid) end)
-                    task.wait(XMAS.PickupDelay)
-                end
-            end
-        end
-
-        if pending > 0 then
-            lastSeen = os.clock()
-        elseif os.clock() - lastSeen >= XMAS.PickupIdle then
-            break
-        end
-        task.wait(0.2)
+local function stopEvent()
+    S.eventOn = false
+    if S.eventThread then
+        pcall(task.cancel, S.eventThread)
+        S.eventThread = nil
     end
+    UI.EventStatus("Status: Stopped")
 end
 
-local xmasSlotText, xmasRewardText = "-", "-"
-local function xmasPushStatus()
-    UI.EventStatus("Slot: " .. xmasSlotText .. "\nReward: " .. xmasRewardText)
-end
+local function startEvent()
+    stopEvent()
+    S.eventOn = true
+    currentSlot = nil
+    baitState = {}
 
-local function stopXmas()
-    S.xmasOn = false
-    for _, k in ipairs({ "xmasThread", "xmasRewardThread" }) do
-        if S[k] then
-            pcall(task.cancel, S[k])
-            S[k] = nil
-        end
-    end
-    UI.EventStatus("Status: Berhenti")
-end
+    S.eventThread = task.spawn(function()
+        while S.eventOn do
+            local ok, info = pcall(scanPond)
+            info = ok and info or nil
 
-local function startXmas()
-    stopXmas()
-    S.xmasOn = true
-    xmasSlot = nil -- paksa sinkron ulang slot saat mulai
-    xmasBaitState = {}
-    xmasSlotText, xmasRewardText = "-", "menunggu ikan Christmas di tas"
-    xmasPushStatus()
-
-    -- THREAD 1: slot + collect (tidak menunggu feed)
-    S.xmasThread = task.spawn(function()
-        while S.xmasOn do
-            local okS, info = pcall(xmasScan)
-            info = okS and info or nil
-
-            if info and info.allXmas then
-                -- semua ikan Christmas -> collect, lalu LANGSUNG balik ke slot isi bait
-                xmasSlotText = ("COLLECT %d ikan"):format(info.xmas)
-                xmasPushStatus()
-                pcall(xmasCollect)
-                if not S.xmasOn then break end
-                xmasSetSlot(XMAS.FillSlot)
-                task.wait(XMAS.StepWait)
-
+            if info and info.allAtl then
+                UI.EventStatus(("COLLECTING %d fish"):format(info.atl))
+                pcall(collectAll)
+                if not S.eventOn then break end
+                UI.EventStatus("SELLING to the Merchant")
+                pcall(sellAll)
+                if not S.eventOn then break end
+                setSlot(EV.FillSlot)
+                task.wait(EV.StepWait)
             elseif info and info.allFull then
-                -- semua bait penuh -> slot mutasi Christmas
-                xmasSetSlot(XMAS.MutateSlot)
-                xmasSlotText = ("MUTASI (slot %d) | Christmas %d/%d"):format(XMAS.MutateSlot, info.xmas, info.fish)
-                xmasPushStatus()
-                task.wait(XMAS.CheckDelay)
-
+                setSlot(EV.MutateSlot)
+                UI.EventStatus(("MUTATING (slot %d) | Atlantean %d/%d"):format(EV.MutateSlot, info.atl, info.fish))
+                task.wait(EV.CheckDelay)
             else
-                -- tunggu bait penuh -> slot isi bait
-                xmasSetSlot(XMAS.FillSlot)
+                setSlot(EV.FillSlot)
                 if info then
-                    xmasSlotText = ("ISI BAIT (slot %d) | Penuh %d/%d | Bonus: %s"):format(
-                        XMAS.FillSlot, info.full, info.baits, info.bonus and ("+" .. info.bonus) or "mendeteksi...")
+                    UI.EventStatus(("FILLING BAIT (slot %d) | Full %d/%d | Bonus: %s"):format(
+                        EV.FillSlot, info.full, info.baits, info.bonus and ("+" .. info.bonus) or "detecting..."))
                 else
-                    xmasSlotText = "Tidak ada bait aktif di pond"
+                    UI.EventStatus("No active bait in pond")
                 end
-                xmasPushStatus()
-                task.wait(XMAS.CheckDelay)
-            end
-        end
-    end)
-
-    -- THREAD 2: reward (feed -> open gift -> pickup), jalan sendiri selama ada ikan di tas
-    S.xmasRewardThread = task.spawn(function()
-        local lastBag, stall = math.huge, 0
-
-        while S.xmasOn do
-            local okB, bag = pcall(xmasBagCount)
-            bag = okB and bag or 0
-            local gifts = xmasGiftCount()
-
-            if bag > 0 or gifts > 0 then
-                xmasRewardText = ("FEED | Tas: %d | Gift: %d"):format(bag, gifts)
-                xmasPushStatus()
-
-                pcall(xmasFeed)
-                if not S.xmasOn then break end
-                pcall(xmasOpenGift)
-                if not S.xmasOn then break end
-                pcall(xmasPickup)
-                task.wait(XMAS.StepWait)
-
-                -- deteksi macet: ikan di tas tidak berkurang
-                local okB2, bag2 = pcall(xmasBagCount)
-                bag2 = okB2 and bag2 or 0
-                if bag2 > 0 and bag2 >= lastBag then
-                    stall += 1
-                    if stall >= XMAS.BagStall then
-                        stall = 0
-                        xmasRewardText = "Macet, jeda sebentar..."
-                        xmasPushStatus()
-                        task.wait(XMAS.StallWait)
-                    end
-                else
-                    stall = 0
-                end
-                lastBag = bag2
-            else
-                lastBag, stall = math.huge, 0
-                xmasRewardText = "menunggu ikan Christmas di tas"
-                xmasPushStatus()
-                task.wait(XMAS.CheckDelay)
+                task.wait(EV.CheckDelay)
             end
         end
     end)
 end
 
 --==============================================================
--- 7. SCHEDULER (tiap 1 detik dari GUI): shop + foodtray
+-- 7. SCHEDULER (tiap 1 detik)
 --==============================================================
 local function tickScheduler()
     local now = os.clock()
@@ -723,15 +597,21 @@ local function tickScheduler()
 
     if CFG.FoodOn and now >= S.nextFood then
         S.nextFood = now + CFG.FoodInt
+        task.spawn(function() pcall(doFood) end)
+    end
+
+    if S.mOn and not S.mBusy and now >= S.nextMerchant then
+        S.nextMerchant = now + CFG.Interval
+        S.mBusy = true
         task.spawn(function()
-            local ok, err = pcall(doFood)
-            if not ok then warn("[AutoFood]", err) end
+            pcall(buyMerchant)
+            S.mBusy = false
         end)
     end
 end
 
 --==============================================================
--- 8. GUI (1 TAB)
+-- 8. GUI (tema Atlantis, 1 halaman)
 --==============================================================
 local function BuildGUI()
     pcall(function()
@@ -741,47 +621,62 @@ local function BuildGUI()
         end
     end)
 
+    local rgb = Color3.fromRGB
     local C = {
-        Bg = Color3.fromRGB(8, 8, 15), Panel = Color3.fromRGB(17, 17, 30), Element = Color3.fromRGB(28, 28, 48),
-        Accent = Color3.fromRGB(168, 85, 247), Accent2 = Color3.fromRGB(34, 211, 238),
-        Text = Color3.fromRGB(255, 255, 255), Sub = Color3.fromRGB(176, 176, 210), Stroke = Color3.fromRGB(62, 56, 100),
-        Danger = Color3.fromRGB(251, 113, 133), Success = Color3.fromRGB(74, 222, 128), Warn = Color3.fromRGB(251, 191, 36),
+        Abyss = rgb(10, 24, 56), Deep = rgb(5, 10, 30), Card = rgb(20, 40, 82), Field = rgb(8, 20, 50),
+        Line = rgb(58, 92, 150), Aqua = rgb(72, 229, 214), Gold = rgb(255, 205, 105), Foam = rgb(240, 248, 255),
+        Mist = rgb(150, 173, 212), Coral = rgb(255, 122, 122), Violet = rgb(128, 112, 255),
     }
     local WHITE = Color3.new(1, 1, 1)
+    local BOLD, BODY, TITLE = Enum.Font.GothamBold, Enum.Font.GothamMedium, Enum.Font.FredokaOne
+    local CENTER, CUT = Enum.TextXAlignment.Center, Enum.TextTruncate.AtEnd
 
     local function New(class, props, parent)
         local o = Instance.new(class)
-        for k, v in pairs(props or {}) do o[k] = v end
+        for k, v in pairs(props) do o[k] = v end
         o.Parent = parent
         return o
     end
     local function corner(o, r)
-        return New("UICorner", { CornerRadius = r == "full" and UDim.new(1, 0) or UDim.new(0, r) }, o)
+        New("UICorner", { CornerRadius = r == "full" and UDim.new(1, 0) or UDim.new(0, r) }, o)
     end
     local function stroke(o, color, thickness, transparency)
         return New("UIStroke", {
-            Color = color or C.Stroke, Thickness = thickness or 1, Transparency = transparency or 0.5,
+            Color = color, Thickness = thickness or 1, Transparency = transparency or 0,
             ApplyStrokeMode = Enum.ApplyStrokeMode.Border,
         }, o)
     end
     local function pad(o, l, r, t, b)
-        return New("UIPadding", {
-            PaddingLeft = UDim.new(0, l or 0), PaddingRight = UDim.new(0, r or 0),
-            PaddingTop = UDim.new(0, t or 0), PaddingBottom = UDim.new(0, b or 0),
+        New("UIPadding", {
+            PaddingLeft = UDim.new(0, l), PaddingRight = UDim.new(0, r),
+            PaddingTop = UDim.new(0, t), PaddingBottom = UDim.new(0, b),
         }, o)
     end
     local function tween(o, t, props, style, dir)
         TweenService:Create(o, TweenInfo.new(t, style or Enum.EasingStyle.Quad, dir or Enum.EasingDirection.Out), props):Play()
     end
-
-    local Conns = {}
-    local function track(conn) Conns[#Conns + 1] = conn; return conn end
+    -- x,y = posisi offset; w = lebar relatif (offset); h = tinggi
+    local function label(parent, text, size, color, font, x, y, w, h)
+        return New("TextLabel", {
+            BackgroundTransparency = 1, Text = text, TextSize = size, TextColor3 = color, Font = font,
+            TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = CUT,
+            Position = UDim2.new(0, x, 0, y), Size = UDim2.new(1, w, 0, h),
+        }, parent)
+    end
+    local function button(parent, text, props)
+        local b = New("TextButton", {
+            Text = text, Font = BOLD, TextSize = 11, TextColor3 = C.Foam, BackgroundColor3 = C.Card,
+            BorderSizePixel = 0, AutoButtonColor = false,
+        }, parent)
+        for k, v in pairs(props) do b[k] = v end
+        return b
+    end
 
     local cam = workspace.CurrentCamera
     local vp = cam and cam.ViewportSize or Vector2.new(1280, 720)
-    local FULL_W = math.clamp(vp.X - 24, 300, 420)
-    local FULL_H = math.clamp(vp.Y - 24, 280, 460)
-    local MINI_W, MINI_H = 240, 48
+    local FULL_W = math.clamp(vp.X - 24, 300, 400)
+    local FULL_H = math.clamp(vp.Y - 24, 300, 500)
+    local HEADER_H, MINI_W = 64, 250
 
     local ScreenGui = New("ScreenGui", {
         Name = "FarmAFishLiteGUI", ResetOnSpawn = false, ZIndexBehavior = Enum.ZIndexBehavior.Sibling, DisplayOrder = 999,
@@ -789,229 +684,330 @@ local function BuildGUI()
 
     local Main = New("Frame", {
         Size = UDim2.new(0, 0, 0, 0), Position = UDim2.new(0.5, 0, 0.5, 0),
-        BackgroundColor3 = C.Bg, BackgroundTransparency = 0.02, BorderSizePixel = 0, ClipsDescendants = true,
+        BackgroundColor3 = WHITE, BorderSizePixel = 0, ClipsDescendants = true,
     }, ScreenGui)
-    corner(Main, 14)
-    stroke(Main, C.Accent, 2, 0.2)
+    corner(Main, 22)
+    New("UIGradient", { Color = ColorSequence.new(C.Abyss, C.Deep), Rotation = 90 }, Main)
+    local rim = New("UIGradient", {
+        Color = ColorSequence.new({
+            ColorSequenceKeypoint.new(0, C.Aqua), ColorSequenceKeypoint.new(0.5, C.Violet),
+            ColorSequenceKeypoint.new(1, C.Gold),
+        }),
+    }, stroke(Main, WHITE, 2))
+    TweenService:Create(rim, TweenInfo.new(8, Enum.EasingStyle.Linear, Enum.EasingDirection.Out, -1), { Rotation = 360 }):Play()
 
-    local TopBar = New("Frame", {
-        Size = UDim2.new(1, 0, 0, 48), BackgroundColor3 = C.Panel, BackgroundTransparency = 0.1, BorderSizePixel = 0,
+    -- ===== HEADER =====
+    local Header = New("Frame", {
+        Size = UDim2.new(1, 0, 0, HEADER_H), BackgroundTransparency = 1, ClipsDescendants = true, Active = true,
     }, Main)
-    corner(TopBar, 14)
+    for i = 1, 8 do
+        local size, x = 4 + (i % 3) * 3, 0.05 + i * 0.1
+        local bubble = New("Frame", {
+            Size = UDim2.new(0, size, 0, size), Position = UDim2.new(x, 0, 1, 4),
+            BackgroundColor3 = C.Aqua, BackgroundTransparency = 0.65, BorderSizePixel = 0,
+        }, Header)
+        corner(bubble, "full")
+        TweenService:Create(bubble,
+            TweenInfo.new(3 + i * 0.35, Enum.EasingStyle.Sine, Enum.EasingDirection.In, -1, false, i * 0.25),
+            { Position = UDim2.new(x, 8, 0, -12), BackgroundTransparency = 1 }):Play()
+    end
 
-    local Title = New("TextLabel", {
-        Size = UDim2.new(1, -110, 0, 22), Position = UDim2.new(0, 14, 0, 6), BackgroundTransparency = 1,
-        Text = "FARM A FISH LITE", TextColor3 = C.Accent2, Font = Enum.Font.GothamBlack, TextSize = 15,
-        TextXAlignment = Enum.TextXAlignment.Left,
-    }, TopBar)
-    New("TextLabel", {
-        Size = UDim2.new(1, -110, 0, 14), Position = UDim2.new(0, 14, 0, 28), BackgroundTransparency = 1,
-        Text = "Event • Shop • FoodTray  |  by SUKI", TextColor3 = C.Sub, Font = Enum.Font.GothamBold, TextSize = 10,
-        TextXAlignment = Enum.TextXAlignment.Left,
-    }, TopBar)
+    label(Header, "Farm A Fish", 21, C.Foam, TITLE, 18, 11, -98, 24)
+    label(Header, "Atlantis edition by SUKI", 10, C.Mist, BODY, 18, 37, -98, 14)
 
-    local function makeCtrl(icon, posX, color, cb)
-        local b = New("TextButton", {
+    local function makeCtrl(icon, posX, color)
+        local b = button(Header, icon, {
             Size = UDim2.new(0, 30, 0, 30), Position = UDim2.new(1, posX, 0.5, -15),
-            BackgroundColor3 = color, BackgroundTransparency = 0.85, Text = icon, TextColor3 = color,
-            TextSize = 15, Font = Enum.Font.GothamBold, BorderSizePixel = 0, AutoButtonColor = false,
-        }, TopBar)
+            BackgroundColor3 = color, BackgroundTransparency = 0.82, TextColor3 = color, TextSize = 15,
+        })
         corner(b, "full")
-        b.MouseButton1Click:Connect(cb)
         return b
     end
 
-    local Body = New("ScrollingFrame", {
-        Size = UDim2.new(1, -16, 1, -60), Position = UDim2.new(0, 8, 0, 54), BackgroundTransparency = 1,
-        BorderSizePixel = 0, ScrollBarThickness = 3, ScrollBarImageColor3 = C.Accent,
+    -- ===== SATU HALAMAN =====
+    local Content = New("ScrollingFrame", {
+        Size = UDim2.new(1, -16, 1, -HEADER_H - 10), Position = UDim2.new(0, 8, 0, HEADER_H),
+        BackgroundTransparency = 1, BorderSizePixel = 0, ScrollBarThickness = 3, ScrollBarImageColor3 = C.Aqua,
         CanvasSize = UDim2.new(0, 0, 0, 0), AutomaticCanvasSize = Enum.AutomaticSize.Y,
         ScrollingDirection = Enum.ScrollingDirection.Y,
     }, Main)
-    New("UIListLayout", { Padding = UDim.new(0, 8), SortOrder = Enum.SortOrder.LayoutOrder }, Body)
-    pad(Body, 4, 8, 2, 8)
+    New("UIListLayout", { Padding = UDim.new(0, 8), SortOrder = Enum.SortOrder.LayoutOrder }, Content)
+    pad(Content, 4, 9, 2, 10)
 
     local order = 0
     local function nextOrder() order += 1; return order end
 
-    ------------------------------------------------------------
-    -- NOTIFY
-    ------------------------------------------------------------
-    local function Notify(title, message, color)
-        color = color or C.Accent
-        local n = New("Frame", {
-            Size = UDim2.new(0, 260, 0, 60), Position = UDim2.new(1, 0, 1, -90), BackgroundColor3 = C.Panel,
-            BorderSizePixel = 0, ZIndex = 100,
-        }, ScreenGui)
-        corner(n, 10)
-        stroke(n, color, 1.5, 0.2)
-        New("TextLabel", {
-            Size = UDim2.new(1, -20, 0, 22), Position = UDim2.new(0, 12, 0, 6), BackgroundTransparency = 1,
-            Text = title, TextColor3 = C.Text, Font = Enum.Font.GothamBlack, TextSize = 13,
-            TextXAlignment = Enum.TextXAlignment.Left, ZIndex = 101,
-        }, n)
-        New("TextLabel", {
-            Size = UDim2.new(1, -20, 0, 26), Position = UDim2.new(0, 12, 0, 28), BackgroundTransparency = 1,
-            Text = message, TextColor3 = C.Sub, Font = Enum.Font.Gotham, TextSize = 11, TextWrapped = true,
-            TextXAlignment = Enum.TextXAlignment.Left, TextYAlignment = Enum.TextYAlignment.Top, ZIndex = 101,
-        }, n)
-        tween(n, 0.35, { Position = UDim2.new(1, -276, 1, -90) }, Enum.EasingStyle.Back)
-        task.delay(3, function()
-            tween(n, 0.3, { Position = UDim2.new(1, 0, 1, -90) })
-            task.delay(0.3, function() n:Destroy() end)
+    local function CreateHeading(text)
+        label(Content, text, 14, C.Gold, TITLE, 0, 0, 0, 24).LayoutOrder = nextOrder()
+    end
+
+    local function CreateToggle(parent, title, desc, big, callback)
+        local row = button(parent, "", {
+            Size = UDim2.new(1, 0, 0, big and 72 or 64), BackgroundColor3 = WHITE, LayoutOrder = nextOrder(),
+        })
+        corner(row, big and 18 or 14)
+        local fill = New("UIGradient", { Color = ColorSequence.new(C.Card), Rotation = 25 }, row)
+        local edge = stroke(row, C.Line, 1, 0.4)
+        if big then
+            label(row, title, 17, C.Foam, TITLE, 16, 15, -86, 22)
+            label(row, desc, 10, C.Mist, BODY, 16, 43, -86, 14)
+        else
+            label(row, title, 13, C.Foam, BOLD, 12, 13, -68, 18)
+            label(row, desc, 10, C.Mist, BODY, 12, 42, -18, 14)
+        end
+        local rail = New("Frame", {
+            Size = UDim2.new(0, 44, 0, 24), BackgroundColor3 = C.Field, BorderSizePixel = 0,
+            Position = big and UDim2.new(1, -58, 0.5, -12) or UDim2.new(1, -54, 0, 10),
+        }, row)
+        corner(rail, "full")
+        local knob = New("Frame", {
+            Size = UDim2.new(0, 18, 0, 18), Position = UDim2.new(0, 3, 0.5, -9), BackgroundColor3 = C.Mist, BorderSizePixel = 0,
+        }, rail)
+        corner(knob, "full")
+
+        local on = false
+        row.MouseButton1Click:Connect(function()
+            on = not on
+            fill.Color = on and ColorSequence.new(rgb(20, 112, 128), rgb(62, 52, 150)) or ColorSequence.new(C.Card)
+            tween(knob, 0.22, {
+                Position = on and UDim2.new(1, -21, 0.5, -9) or UDim2.new(0, 3, 0.5, -9),
+                BackgroundColor3 = on and WHITE or C.Mist,
+            }, Enum.EasingStyle.Back)
+            tween(rail, 0.2, { BackgroundColor3 = on and C.Aqua or C.Field })
+            tween(edge, 0.2, { Color = on and C.Aqua or C.Line, Transparency = on and 0 or 0.4 })
+            callback(on)
         end)
     end
-    UI.Notify = Notify
 
-    ------------------------------------------------------------
-    -- ELEMENT LIBRARY
-    ------------------------------------------------------------
-    local function CreateSection(text)
-        local f = New("Frame", { Size = UDim2.new(1, 0, 0, 26), BackgroundTransparency = 1, LayoutOrder = nextOrder() }, Body)
-        local bar = New("Frame", {
-            Size = UDim2.new(0, 3, 0, 16), Position = UDim2.new(0, 0, 0.5, -8), BackgroundColor3 = C.Accent, BorderSizePixel = 0,
-        }, f)
-        corner(bar, "full")
-        New("TextLabel", {
-            Size = UDim2.new(1, -12, 1, 0), Position = UDim2.new(0, 12, 0, 0), BackgroundTransparency = 1,
-            Text = text:upper(), TextColor3 = C.Sub, Font = Enum.Font.GothamBlack, TextSize = 12,
-            TextXAlignment = Enum.TextXAlignment.Left,
-        }, f)
+    -- ===== LIVE LOG AUTO ATLANTEAN =====
+    local function CreateTracker()
+        local card = New("Frame", {
+            Size = UDim2.new(1, 0, 0, 134), BackgroundColor3 = C.Card, BorderSizePixel = 0, LayoutOrder = nextOrder(),
+        }, Content)
+        corner(card, 14)
+        stroke(card, C.Line, 1, 0.3)
+        New("Frame", {
+            Size = UDim2.new(2 / 3, 0, 0, 2), Position = UDim2.new(1 / 6, 0, 0, 25),
+            BackgroundColor3 = C.Line, BorderSizePixel = 0,
+        }, card)
+
+        local steps = {}
+        for i, name in ipairs({ "Fill bait", "Mutate", "Sell" }) do
+            local dot = label(card, tostring(i), 12, C.Mist, BOLD, 0, 0, 0, 28)
+            dot.Size, dot.Position = UDim2.new(0, 28, 0, 28), UDim2.new((i - 0.5) / 3, -14, 0, 12)
+            dot.BackgroundTransparency, dot.BackgroundColor3 = 0, C.Field
+            dot.TextXAlignment, dot.ZIndex = CENTER, 2
+            corner(dot, "full")
+            local caption = label(card, name, 10, C.Mist, BOLD, 0, 0, 0, 14)
+            caption.Size, caption.Position = UDim2.new(1 / 3, 0, 0, 14), UDim2.new((i - 1) / 3, 0, 0, 45)
+            caption.TextXAlignment = CENTER
+            steps[i] = { dot = dot, ring = stroke(dot, C.Line, 2), caption = caption }
+        end
+
+        local rail = New("Frame", {
+            Size = UDim2.new(1, -24, 0, 8), Position = UDim2.new(0, 12, 0, 66), BackgroundColor3 = C.Field, BorderSizePixel = 0,
+        }, card)
+        corner(rail, "full")
+        local fill = New("Frame", { Size = UDim2.new(0, 0, 1, 0), BackgroundColor3 = WHITE, BorderSizePixel = 0 }, rail)
+        corner(fill, "full")
+        New("UIGradient", { Color = ColorSequence.new(C.Aqua, C.Gold) }, fill)
+
+        local info = label(card, "Status: Stopped", 10, C.Foam, BODY, 10, 78, -20, 32)
+        info.TextXAlignment, info.TextWrapped = CENTER, true
+        local sell = label(card, "Last sell: -", 10, C.Mist, BODY, 10, 112, -20, 14)
+        sell.TextXAlignment = CENTER
+        UI.SellStatus = function(t) sell.Text = t end
+
+        UI.EventStatus = function(text)
+            info.Text = text
+            local step
+            if text:find("^FILLING") then step = 1
+            elseif text:find("^MUTATING") then step = 2
+            elseif text:find("^COLLECTING") or text:find("^SELLING") then step = 3 end
+
+            for i, st in ipairs(steps) do
+                local active, done = i == step, step ~= nil and i < step
+                st.dot.BackgroundColor3 = active and C.Aqua or (done and C.Line or C.Field)
+                st.dot.TextColor3 = active and C.Deep or (done and C.Foam or C.Mist)
+                st.ring.Color = (active or done) and C.Aqua or C.Line
+                st.caption.TextColor3 = active and C.Aqua or C.Mist
+            end
+
+            local a, b = text:match("Full (%d+)/(%d+)")
+            if not a then a, b = text:match("Atlantean (%d+)/(%d+)") end
+            local ratio = 0
+            if step == 3 then
+                ratio = 1
+            elseif a and tonumber(b) > 0 then
+                ratio = math.clamp(tonumber(a) / tonumber(b), 0, 1)
+            end
+            tween(fill, 0.35, { Size = UDim2.new(ratio, 0, 1, 0) })
+        end
     end
 
-    local function CreateRow(height)
-        local f = New("Frame", {
-            Size = UDim2.new(1, 0, 0, height or 44), BackgroundColor3 = C.Element, BackgroundTransparency = 0.25,
-            BorderSizePixel = 0, LayoutOrder = nextOrder(),
-        }, Body)
-        corner(f, 9)
-        return f, stroke(f, C.Stroke, 1, 0.5)
-    end
+    -- ===== DROPDOWN ITEM MERCHANT =====
+    local KIND_NAMES = { egg = "Egg", baitpack = "Bait pack", gear = "Gear", cosmetic = "Cosmetic", cosmeticExtra = "Cosmetic" }
 
-    local function CreateStatus(text)
-        return New("TextLabel", {
-            Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, BackgroundTransparency = 1,
-            Text = text, TextColor3 = C.Success, Font = Enum.Font.GothamBold, TextSize = 11, TextWrapped = true,
-            TextXAlignment = Enum.TextXAlignment.Left, LayoutOrder = nextOrder(),
-        }, Body)
-    end
+    local function CreateDropdown(selected)
+        local HEAD, FULL = 48, 264
+        local card = New("Frame", {
+            Size = UDim2.new(1, 0, 0, HEAD), BackgroundColor3 = C.Card, BorderSizePixel = 0,
+            ClipsDescendants = true, LayoutOrder = nextOrder(),
+        }, Content)
+        corner(card, 14)
+        stroke(card, C.Line, 1, 0.4)
+        local head = button(card, "", { Size = UDim2.new(1, 0, 0, HEAD), BackgroundTransparency = 1 })
+        local title = label(head, "", 12, C.Foam, BOLD, 14, 0, -54, HEAD)
+        local chevron = label(head, "▼", 11, C.Aqua, BOLD, 0, 0, 0, HEAD)
+        chevron.Position, chevron.Size = UDim2.new(1, -30, 0, 0), UDim2.new(0, 20, 0, HEAD)
 
-    local function CreateToggle(text, default, callback)
-        local toggled = default and true or false
-        local f, fs = CreateRow(44)
+        local search = New("TextBox", {
+            Size = UDim2.new(1, -16, 0, 32), Position = UDim2.new(0, 8, 0, HEAD), BackgroundColor3 = C.Field,
+            BorderSizePixel = 0, Text = "", PlaceholderText = "Search items...", PlaceholderColor3 = C.Mist,
+            TextColor3 = C.Foam, Font = BODY, TextSize = 12, ClearTextOnFocus = false, Visible = false,
+        }, card)
+        corner(search, 8)
+        local listBox = New("ScrollingFrame", {
+            Size = UDim2.new(1, -16, 0, 170), Position = UDim2.new(0, 8, 0, HEAD + 38), BackgroundColor3 = C.Field,
+            BorderSizePixel = 0, ScrollBarThickness = 3, ScrollBarImageColor3 = C.Gold,
+            CanvasSize = UDim2.new(0, 0, 0, 0), AutomaticCanvasSize = Enum.AutomaticSize.Y, Visible = false,
+        }, card)
+        corner(listBox, 8)
+        New("UIListLayout", { Padding = UDim.new(0, 3), SortOrder = Enum.SortOrder.LayoutOrder }, listBox)
+        pad(listBox, 4, 8, 4, 4)
 
-        New("TextLabel", {
-            Size = UDim2.new(1, -76, 1, 0), Position = UDim2.new(0, 14, 0, 0), BackgroundTransparency = 1,
-            Text = text, TextColor3 = C.Text, Font = Enum.Font.GothamBold, TextSize = 12, TextWrapped = true,
-            TextXAlignment = Enum.TextXAlignment.Left,
-        }, f)
-
-        local tb = New("TextButton", {
-            Size = UDim2.new(0, 46, 0, 24), Position = UDim2.new(1, -58, 0.5, -12), BackgroundColor3 = C.Stroke,
-            Text = "", BorderSizePixel = 0, AutoButtonColor = false,
-        }, f)
-        corner(tb, "full")
-        local circle = New("Frame", {
-            Size = UDim2.new(0, 18, 0, 18), Position = UDim2.new(0, 3, 0.5, -9), BackgroundColor3 = WHITE, BorderSizePixel = 0,
-        }, tb)
-        corner(circle, "full")
-
-        local function visual(animate)
-            local pos = toggled and UDim2.new(1, -21, 0.5, -9) or UDim2.new(0, 3, 0.5, -9)
-            local col = toggled and C.Accent or C.Stroke
-            local sTr = toggled and 0.3 or 0.5
-            if animate then
-                tween(circle, 0.25, { Position = pos }, Enum.EasingStyle.Back)
-                tween(tb, 0.2, { BackgroundColor3 = col })
-                tween(fs, 0.2, { Color = col, Transparency = sTr })
-            else
-                circle.Position, tb.BackgroundColor3, fs.Color, fs.Transparency = pos, col, col, sTr
+        local rows = {}
+        local function refresh()
+            local n = countKeys(selected)
+            title.Text = n > 0 and ("Select items (" .. n .. " selected)") or "Select items"
+            for _, r in ipairs(rows) do
+                local on = selected[r.key] == true
+                r.tick.Text = on and "✓" or ""
+                r.frame.BackgroundTransparency = on and 0 or 1
             end
         end
-        visual(false)
+        local function applyFilter()
+            local q = search.Text:lower()
+            for _, r in ipairs(rows) do
+                r.frame.Visible = q == "" or r.search:find(q, 1, true) ~= nil
+            end
+        end
+        local function build()
+            for _, r in ipairs(rows) do r.frame:Destroy() end
+            rows = {}
+            local ok, options = pcall(getMerchantCatalog)
+            for i, o in ipairs(ok and options or {}) do
+                local kind, raw = o.key:match("^(.-):(.+)$")
+                local name = (raw or o.key):gsub("(%l)(%u)", "%1 %2")
+                local frame = button(listBox, "", { Size = UDim2.new(1, 0, 0, 38), BackgroundTransparency = 1, LayoutOrder = i })
+                corner(frame, 8)
+                local tick = label(frame, "", 15, C.Aqua, BOLD, 8, 0, 0, 38)
+                tick.Size = UDim2.new(0, 20, 0, 38)
+                label(frame, name, 11, C.Foam, BOLD, 34, 4, -112, 16)
+                label(frame, KIND_NAMES[kind] or "", 9, C.Mist, BODY, 34, 22, -112, 12)
+                local price = label(frame, o.price and tostring(o.price) or "", 11, C.Gold, BOLD, 0, 0, 0, 38)
+                price.Position, price.Size = UDim2.new(1, -76, 0, 0), UDim2.new(0, 68, 0, 38)
+                price.TextXAlignment = Enum.TextXAlignment.Right
+                rows[#rows + 1] = { key = o.key, search = (name .. " " .. o.key):lower(), frame = frame, tick = tick }
+                frame.MouseButton1Click:Connect(function()
+                    selected[o.key] = not selected[o.key] or nil
+                    refresh()
+                end)
+            end
+            refresh()
+            applyFilter()
+        end
 
-        tb.MouseButton1Click:Connect(function()
-            toggled = not toggled
-            visual(true)
-            if callback then callback(toggled) end
+        local open = false
+        head.MouseButton1Click:Connect(function()
+            open = not open
+            search.Visible, listBox.Visible = open, open
+            if open then build() end
+            chevron.Text = open and "▲" or "▼"
+            tween(card, 0.3, { Size = UDim2.new(1, 0, 0, open and FULL or HEAD) }, Enum.EasingStyle.Quart)
         end)
-
-        return {
-            Set = function(v) toggled = v and true or false; visual(true) end,
-            Get = function() return toggled end,
-        }
+        search:GetPropertyChangedSignal("Text"):Connect(applyFilter)
+        refresh()
     end
 
-    local function CreateInput(text, default, callback)
-        local f = CreateRow(44)
-        New("TextLabel", {
-            Size = UDim2.new(0.55, -14, 1, 0), Position = UDim2.new(0, 14, 0, 0), BackgroundTransparency = 1,
-            Text = text, TextColor3 = C.Text, Font = Enum.Font.GothamBold, TextSize = 12, TextWrapped = true,
-            TextXAlignment = Enum.TextXAlignment.Left,
-        }, f)
-        local box = New("TextBox", {
-            Size = UDim2.new(0.45, -14, 0, 28), Position = UDim2.new(0.55, 0, 0.5, -14), BackgroundColor3 = C.Bg,
-            BackgroundTransparency = 0.2, Text = tostring(default), TextColor3 = C.Accent2, Font = Enum.Font.GothamBold,
-            TextSize = 12, BorderSizePixel = 0, ClearTextOnFocus = false, ClipsDescendants = true,
-        }, f)
-        corner(box, 7)
-        stroke(box, C.Stroke, 1, 0.5)
-        box.FocusLost:Connect(function() if callback then callback(box.Text, box) end end)
-        return box
-    end
-
-    ------------------------------------------------------------
-    -- ISI TAB
-    ------------------------------------------------------------
-    -- ===== EVENT =====
-    CreateSection("Christmas Event")
-    local eventStatus = CreateStatus("Status: Berhenti")
-    eventStatus.TextColor3 = C.Sub
-    UI.EventStatus = function(t) eventStatus.Text = t end
-
-    CreateToggle("Auto Christmas (Slot 0 → Slot 1 → Collect/Feed/Pickup)", false, function(state)
-        if state then startXmas() else stopXmas() end
+    -- ===== ISI HALAMAN =====
+    CreateTracker()
+    CreateToggle(Content, "Auto Atlantean", "Fill bait, mutate, then sell", true, function(on)
+        if on then startEvent() else stopEvent() end
     end)
 
-    -- ===== SHOP =====
-    CreateSection("Shop - Auto Buy")
-    CreateToggle("Auto Buy All Stock Gear", false, function(s) S.gOn = s; S.nextGear = 0 end)
-    CreateToggle("Auto Buy All Stock Bait", false, function(s) S.bOn = s; S.nextBait = 0 end)
-    CreateToggle("Auto Buy All Stock Egg", false, function(s) S.eOn = s; S.nextEgg = 0 end)
-    CreateToggle("Auto Buy All Stock Golden Merchant", false, function(s) S.gdOn = s; S.nextGolden = 0 end)
+    CreateHeading("Merchant Atlantis")
+    CreateToggle(Content, "Auto Buy", "Buys all selected items", true, function(on)
+        S.mOn = on
+        S.nextMerchant = 0
+        table.clear(merchantWait)
+    end)
+    CreateDropdown(S.picked)
 
-    -- ===== FOOD TRAY =====
-    CreateSection("Food Tray")
-    CreateToggle("Auto Place FoodTray (Supreme/Advanced/Basic)", false, function(s)
-        CFG.FoodOn = s
+    CreateHeading("Shop")
+    local grid = New("Frame", {
+        Size = UDim2.new(1, 0, 0, 136), BackgroundTransparency = 1, LayoutOrder = nextOrder(),
+    }, Content)
+    New("UIGridLayout", {
+        CellSize = UDim2.new(0.5, -4, 0, 64), CellPadding = UDim2.new(0, 8, 0, 8), SortOrder = Enum.SortOrder.LayoutOrder,
+    }, grid)
+    CreateToggle(grid, "Gear", "All gear", false, function(on) S.gOn = on; S.nextGear = 0 end)
+    CreateToggle(grid, "Bait", "All bait", false, function(on) S.bOn = on; S.nextBait = 0 end)
+    CreateToggle(grid, "Egg", "Starter to Exotic", false, function(on) S.eOn = on; S.nextEgg = 0 end)
+    CreateToggle(grid, "Golden", "When merchant visits", false, function(on) S.gdOn = on; S.nextGolden = 0 end)
+
+    CreateHeading("Food Tray")
+    CreateToggle(Content, "Auto Place", "Supreme, Advanced, Basic", true, function(on)
+        CFG.FoodOn = on
         S.nextFood = 0
     end)
-    CreateInput("Interval FoodTray (s)", CFG.FoodInt, function(text, box)
-        local n = tonumber(text)
-        if n and n >= 1 then CFG.FoodInt = n end
+
+    local stepRow = New("Frame", {
+        Size = UDim2.new(1, 0, 0, 48), BackgroundColor3 = C.Card, BorderSizePixel = 0, LayoutOrder = nextOrder(),
+    }, Content)
+    corner(stepRow, 14)
+    stroke(stepRow, C.Line, 1, 0.4)
+    label(stepRow, "Place delay (seconds)", 12, C.Foam, BOLD, 14, 0, -164, 48)
+    local box = New("TextBox", {
+        Size = UDim2.new(0, 64, 0, 30), Position = UDim2.new(1, -108, 0.5, -15), BackgroundColor3 = C.Field,
+        Text = tostring(CFG.FoodInt), TextColor3 = C.Gold, Font = BOLD, TextSize = 14, BorderSizePixel = 0,
+        ClearTextOnFocus = false,
+    }, stepRow)
+    corner(box, 8)
+    local function setInterval(n)
+        if n then CFG.FoodInt = math.max(1, n) end
         box.Text = tostring(CFG.FoodInt)
-    end)
+    end
+    box.FocusLost:Connect(function() setInterval(tonumber(box.Text)) end)
+    for _, s in ipairs({ { "-", -142, -5 }, { "+", -40, 5 } }) do
+        local b = button(stepRow, s[1], {
+            Size = UDim2.new(0, 30, 0, 30), Position = UDim2.new(1, s[2], 0.5, -15),
+            BackgroundColor3 = C.Field, TextColor3 = C.Aqua, TextSize = 18,
+        })
+        corner(b, "full")
+        b.MouseButton1Click:Connect(function() setInterval(CFG.FoodInt + s[3]) end)
+    end
 
-    ------------------------------------------------------------
-    -- MINIMIZE / CLOSE / DRAG
-    ------------------------------------------------------------
+    -- ===== MINIMIZE / CLOSE / DRAG =====
     local origSize = UDim2.new(0, FULL_W, 0, FULL_H)
-    local lastPos = UDim2.new(0.5, -FULL_W / 2, 0.5, -FULL_H / 2)
-    local minimized = false
+    local center = UDim2.new(0.5, -FULL_W / 2, 0.5, -FULL_H / 2)
+    local lastPos, minimized = center, false
+    local Conns = {}
 
-    makeCtrl("-", -72, C.Sub, function()
+    makeCtrl("-", -72, C.Mist).MouseButton1Click:Connect(function()
         minimized = not minimized
-        Body.Visible = not minimized
+        Content.Visible = not minimized
         if minimized then lastPos = Main.Position end
         tween(Main, 0.35, {
-            Size = minimized and UDim2.new(0, MINI_W, 0, MINI_H) or origSize,
+            Size = minimized and UDim2.new(0, MINI_W, 0, HEADER_H) or origSize,
             Position = minimized and UDim2.new(0, 16, 0, 16) or lastPos,
         }, Enum.EasingStyle.Quart)
     end)
 
-    makeCtrl("X", -36, C.Danger, function()
-        S.gOn, S.bOn, S.eOn, S.gdOn = false, false, false, false
+    makeCtrl("X", -36, C.Coral).MouseButton1Click:Connect(function()
+        S.gOn, S.bOn, S.eOn, S.gdOn, S.mOn = false, false, false, false, false
         CFG.FoodOn = false
-        stopXmas()
+        stopEvent()
         stopAntiAfk()
         local env = (getgenv and getgenv()) or _G
         env.FarmAFishLiteLoaded = nil
@@ -1025,31 +1021,25 @@ local function BuildGUI()
         return i.UserInputType == Enum.UserInputType.Touch or i.UserInputType == Enum.UserInputType.MouseButton1
     end
     local dragging, dragStart, startPos
-    TopBar.InputBegan:Connect(function(i)
-        if isPress(i) and not minimized then
-            dragging, dragStart, startPos = true, i.Position, Main.Position
-        end
+    Header.InputBegan:Connect(function(i)
+        if isPress(i) then dragging, dragStart, startPos = true, i.Position, Main.Position end
     end)
-    track(UserInputService.InputChanged:Connect(function(i)
+    Conns[1] = UserInputService.InputChanged:Connect(function(i)
         if dragging and (i.UserInputType == Enum.UserInputType.MouseMovement or i.UserInputType == Enum.UserInputType.Touch) then
             local d = i.Position - dragStart
             Main.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + d.X, startPos.Y.Scale, startPos.Y.Offset + d.Y)
         end
-    end))
-    track(UserInputService.InputEnded:Connect(function(i) if isPress(i) then dragging = false end end))
+    end)
+    Conns[2] = UserInputService.InputEnded:Connect(function(i) if isPress(i) then dragging = false end end)
 
-    -- scheduler tiap 1 detik
     task.spawn(function()
         while ScreenGui.Parent do
             task.wait(1)
-            local ok, err = pcall(tickScheduler)
-            if not ok then warn("[Scheduler]", err) end
+            pcall(tickScheduler)
         end
     end)
 
-    -- intro
-    tween(Main, 0.5, { Size = origSize, Position = UDim2.new(0.5, -FULL_W / 2, 0.5, -FULL_H / 2) }, Enum.EasingStyle.Back)
-    task.delay(0.6, function() Notify("Welcome!", "Farm A Fish Lite loaded ✨", C.Success) end)
+    tween(Main, 0.5, { Size = origSize, Position = center }, Enum.EasingStyle.Back)
 end
 
 BuildGUI()
